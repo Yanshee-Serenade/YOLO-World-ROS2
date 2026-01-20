@@ -3,13 +3,15 @@ from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSDurabilityPolicy
 from rclpy.node import Node
 import rclpy
 
-from yolo_world_interfaces.msg import RoiPoseArray, RoiPose
+# Import new custom messages
+from yolo_world_interfaces.msg import Object2DArray, Object2D
 from yolo_world_interfaces.srv import SetClasses
 from sensor_msgs.msg import Image
 from std_srvs.srv import SetBool
 
 from cv_bridge import CvBridge
 import cv2
+import numpy as np
 
 from ultralytics import YOLO
 
@@ -18,29 +20,32 @@ class YoloWorldRos2(Node):
     def __init__(self):
         super().__init__('yolo_world_ros2')
 
-        self.declare_parameter('auto_bringup', True)
+        # Parameters
         self.declare_parameter('yolo_model', 'yolov8l-world.pt')
+        self.declare_parameter('device', 'cuda') # 'cuda' or 'cpu'
+        self.declare_parameter('publish_image', True)
 
-        self.execute = self.get_parameter('auto_bringup').get_parameter_value().bool_array_value
-        self.yolo_model = self.get_parameter('yolo_model').get_parameter_value().string_value
+        self.yolo_model_path = self.get_parameter('yolo_model').get_parameter_value().string_value
+        self.device = self.get_parameter('device').get_parameter_value().string_value
+        self.publish_debug_image = self.get_parameter('publish_image').get_parameter_value().bool_value
         
         self.detect_conf = 0.5
+        self.execute = True # Always start execution by default
 
-        # YOLO-Worldモデルの初期化
-        if self.execute:
-            self.model = self.bringup_model()
+        # Initialize YOLO-World model
+        self.model = self.bringup_model()
         
-        # OpenCVブリッジ
+        # OpenCV Bridge
         self.bridge = CvBridge()
 
-        # QoS
+        # QoS Settings
         qos_profile = QoSProfile(
             reliability=QoSReliabilityPolicy.RELIABLE,
             durability=QoSDurabilityPolicy.VOLATILE,
             depth=10
         )
         
-        # 画像サブスクライバー
+        # Subscribers
         self.subscription = self.create_subscription(
             Image,
             '/color_image_raw',
@@ -48,14 +53,20 @@ class YoloWorldRos2(Node):
             qos_profile
         )
         
-        # RoiPoseArrayパブリッシャー
+        # Publishers
         self.publisher_ = self.create_publisher(
-            RoiPoseArray,
-            '/yolo_world/pose/pose_2d',
+            Object2DArray,
+            '/yolo_world/targets_2d',
             10
         )
 
-        # サービス
+        self.image_pub_ = self.create_publisher(
+            Image,
+            '/yolo_world/annotated_image',
+            10
+        )
+
+        # Services
         self.srv_execute = self.create_service(
             SetBool,
             '/yolo_world/execute',
@@ -67,107 +78,130 @@ class YoloWorldRos2(Node):
             self._cb_classes_manager
         )
         
-        # OpenCVウィンドウの設定
-        cv2.namedWindow("YOLO-World Detection", cv2.WINDOW_NORMAL)
-        
         self.get_logger().info("YoloWorldRos2 node has been initialized")
     
 
     def bringup_model(self):
-        self.get_logger().info("""
-LOAD MODEL : %s
-MINIMUM_CONF : %f                               
-        """%(self.yolo_model, self.detect_conf))
-
-        return YOLO(self.yolo_model)
+        self.get_logger().info(f"""
+LOAD MODEL : {self.yolo_model_path}
+DEVICE     : {self.device}
+MIN CONF   : {self.detect_conf}                               
+        """)
+        return YOLO(self.yolo_model_path)
     
 
-    def _cb_execute_manager(self, req:SetBool.Request, res:SetBool.Response):
+    def _cb_execute_manager(self, req: SetBool.Request, res: SetBool.Response):
+        """Service to pause/resume detection"""
         if req.data:
-            self.model = self.bringup_model()
+            if not hasattr(self, 'model'):
+                self.model = self.bringup_model()
             self.execute = True
-            res.message = "Load %s"%self.yolo_model
-        
+            res.message = f"Resumed detection with {self.yolo_model_path}"
         else:
             self.execute = False
-            del self.model
-            res.message = 'Stop detection'
+            res.message = 'Stopped detection'
         
         res.success = True
         return res
     
 
-    def _cb_classes_manager(self, req:SetClasses.Request, res:SetClasses.Response):
+    def _cb_classes_manager(self, req: SetClasses.Request, res: SetClasses.Response):
+        """Service to dynamic change class prompts"""
         classes = req.classes
         self.detect_conf = req.conf
         try:
-            if self.execute:
-
+            if hasattr(self, 'model'):
                 self.get_logger().info(f"""
-SET CLASS ...
+SET CLASSES ...
 {classes}
 CONF: {self.detect_conf}
                 """)
 
                 if not any(classes):
-                    self.get_logger().warn('Not declare classes. detect default classes')
+                    self.get_logger().warn('No classes declared. Resetting to default classes.')
+                    # Reloading model resets classes
                     del self.model
                     self.model = self.bringup_model()
-                
                 else:
                     self.model.set_classes(classes) 
                 
                 res.success = True
-            
             else:
-                self.get_logger().warn('Model is not running. Please execute model.')
+                self.get_logger().warn('Model not initialized.')
                 res.success = False
         
-        except RuntimeError:
-            self.get_logger().error(f'Invalid classes. {classes} is invalid type.')
+        except RuntimeError as e:
+            self.get_logger().error(f'Invalid classes configuration: {e}')
             res.success = False
 
         return res
         
 
-    def image_callback(self, msg:Image):
-        if self.execute:
-            try:
-                # ROS Image -> OpenCV Image
-                cv_image = self.bridge.imgmsg_to_cv2(msg, desired_encoding='bgr8')
-                
-                # YOLO-Worldで推論
-                results = self.model.predict(cv_image, verbose=False, conf=self.detect_conf)
-                
-                # 検出結果の描画
-                annotated_frame = results[0].plot()
-                cv2.imshow("YOLO-World Detection", annotated_frame)
-                cv2.waitKey(1)
-                
-                # 検出結果のパブリッシュ
-                roi_pose_array = RoiPoseArray()
-                roi_pose_array.header = msg.header
-                
-                for box in results[0].boxes:
-                    roi_pose = RoiPose()
-                    # バウンディングボックスの中心座標を計算
-                    x_center = int((box.xyxy[0][0] + box.xyxy[0][2]) / 2)
-                    y_center = int((box.xyxy[0][1] + box.xyxy[0][3]) / 2)
-                    
-                    roi_pose.x = x_center
-                    roi_pose.y = y_center
-                    roi_pose.conf = float(box.conf)
-                    roi_pose.class_name = results[0].names[int(box.cls)]
-                    
-                    roi_pose_array.poses.append(roi_pose)
+    def image_callback(self, msg: Image):
+        if not self.execute:
+            return
 
-                self.publisher_.publish(roi_pose_array)
-                
-            except Exception as e:
-                self.get_logger().error(f"Error in image_callback: {str(e)}")
+        try:
+            # ROS Image -> OpenCV Image
+            cv_image = self.bridge.imgmsg_to_cv2(msg, desired_encoding='bgr8')
+            
+            # Run YOLO-World Tracking
+            # persist=True is crucial for ID consistency between frames
+            results = self.model.track(
+                cv_image, 
+                verbose=False, 
+                conf=self.detect_conf, 
+                persist=True,
+                device=self.device
+            )
+            
+            # Prepare Output Message
+            obj_array = Object2DArray()
+            obj_array.header = msg.header
+            
+            result = results[0]
+            
+            # Check if detections exist
+            if result.boxes is not None and len(result.boxes) > 0:
+                # Iterate through detected boxes
+                for box in result.boxes:
+                    obj = Object2D()
+                    
+                    # Bounding Box Coordinates
+                    x_min, y_min, x_max, y_max = box.xyxy[0].cpu().numpy().astype(int)
+                    obj.x_min = int(x_min)
+                    obj.y_min = int(y_min)
+                    obj.x_max = int(x_max)
+                    obj.y_max = int(y_max)
+                    
+                    # Center Coordinates
+                    obj.x_center = int((x_min + x_max) / 2)
+                    obj.y_center = int((y_min + y_max) / 2)
+                    
+                    # Confidence and Class
+                    obj.conf = float(box.conf)
+                    obj.class_name = result.names[int(box.cls)]
+                    
+                    # Tracking ID (If available)
+                    if box.id is not None:
+                        obj.tracking_id = int(box.id)
+                    else:
+                        obj.tracking_id = -1
+                    
+                    obj_array.objects.append(obj)
 
-    def __del__(self):
-        cv2.destroyAllWindows()
+                # Publish detection results
+                self.publisher_.publish(obj_array)
+                
+                # Draw and Publish Annotated Image
+                if self.publish_debug_image:
+                    annotated_frame = result.plot()
+                    img_msg = self.bridge.cv2_to_imgmsg(annotated_frame, encoding="bgr8")
+                    img_msg.header = msg.header
+                    self.image_pub_.publish(img_msg)
+
+        except Exception as e:
+            self.get_logger().error(f"Error in image_callback: {str(e)}")
 
 def main(args=None):
     rclpy.init(args=args)

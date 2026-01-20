@@ -1,0 +1,9 @@
+string class_name
+int32 tracking_id
+float64 conf
+int32 x_center
+int32 y_center
+int32 x_min
+int32 y_min
+int32 x_max
+int32 y_max
