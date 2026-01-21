@@ -21,7 +21,7 @@ class PoseTransformer(Node):
         super().__init__('pose_transformer')
         
         # Parameters
-        self.declare_parameter('depth_scale', 0.001)
+        self.declare_parameter('depth_scale', 1)
         self.declare_parameter('marker_lifetime', 0.5) # Increased slightly for stability
         self.declare_parameter('depth_sample_size', 5)
 
@@ -34,17 +34,48 @@ class PoseTransformer(Node):
         # Subscribers
         # Listen to the new Object2DArray from the YOLO node
         pose_sub = Subscriber(self, Object2DArray, '/yolo_world/targets_2d')
-        depth_sub = Subscriber(self, Image, 'depth_image_raw')
-        depth_info_sub = Subscriber(self, CameraInfo, 'depth_camerainfo')
-        color_info_sub = Subscriber(self, CameraInfo, 'color_camerainfo')
+        depth_sub = Subscriber(self, Image, '/depth_image_raw')
+        depth_info_sub = Subscriber(self, CameraInfo, '/depth_camerainfo')
+        color_info_sub = Subscriber(self, CameraInfo, '/color_camerainfo')
         
         # Time Synchronizer
         self.ts = ApproximateTimeSynchronizer(
             [pose_sub, depth_sub, depth_info_sub, color_info_sub],
-            queue_size=10,
+            queue_size=100,
             slop=0.1
         )
         self.ts.registerCallback(self.sync_callback)
+
+        # 1. Initialize a tracker dict
+        self.latest_times = {
+            'yolo': 0.0,
+            'depth': 0.0,
+            'd_info': 0.0,
+            'c_info': 0.0
+        }
+
+        # 2. Define a helper to print status
+        def monitor(name, msg):
+            # Calculate seconds
+            t = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+            self.latest_times[name] = t
+
+            # Print the "Race" status
+            # This lets you see if one topic is "stuck" in the past
+            self.get_logger().info(
+                f"LATEST SEEN | "
+                f"Yolo: {self.latest_times['yolo']:.3f} | "
+                f"Depth: {self.latest_times['depth']:.3f} | "
+                f"D_Info: {self.latest_times['d_info']:.3f} | "
+                f"C_Info: {self.latest_times['c_info']:.3f}"
+            )
+
+        # 3. Register these "spies" directly to the subscribers
+        # (Do this BEFORE passing them to ApproximateTimeSynchronizer)
+        pose_sub.registerCallback(lambda m: monitor('yolo', m))
+        depth_sub.registerCallback(lambda m: monitor('depth', m))
+        depth_info_sub.registerCallback(lambda m: monitor('d_info', m))
+        color_info_sub.registerCallback(lambda m: monitor('c_info', m))
         
         # Publishers
         self.marker_pub = self.create_publisher(MarkerArray, '/yolo_world/markers', 10)
@@ -72,7 +103,7 @@ class PoseTransformer(Node):
                 self.get_logger().info("Camera parameters initialized")
             
             # Convert Depth Image
-            depth_image = self.bridge.imgmsg_to_cv2(depth_msg, desired_encoding='16UC1')
+            depth_image = self.bridge.imgmsg_to_cv2(depth_msg, desired_encoding='32FC1')
             depth_scale = self.get_parameter('depth_scale').value
             sample_size = self.get_parameter('depth_sample_size').value
             
@@ -108,6 +139,7 @@ class PoseTransformer(Node):
                 
                 # Skip invalid depth
                 if depth <= 0:
+                    self.get_logger().info(f"Got depth {depth} <= 0, discard")
                     continue
                 
                 # Calculate 3D Coordinates (Pinhole Model)
@@ -179,12 +211,14 @@ class PoseTransformer(Node):
             
             # Publish
             if marker_array.markers:
+                self.get_logger().info(f"Published markers ({len(marker_array.markers)})")
                 self.marker_pub.publish(marker_array)
             
             if pose_stamped_list:
                 pose_array_msg = PoseStampedArray()
                 pose_array_msg.header = depth_msg.header
                 pose_array_msg.posestampedarray = pose_stamped_list
+                self.get_logger().info(f"Published pose ({len(pose_stamped_list)})")
                 self.pose_pub.publish(pose_array_msg)
 
         except Exception as e:

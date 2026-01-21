@@ -15,6 +15,8 @@ set(msg_files
   "msg/RoiPose.msg"
   "msg/RoiPoseArray.msg"
   "msg/PoseStampedArray.msg"
+  "msg/Object2D.msg"
+  "msg/Object2DArray.msg"
 )
 set(srv_files
   "srv/SetClasses.srv"
