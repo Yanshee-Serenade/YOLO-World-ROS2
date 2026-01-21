@@ -46,37 +46,6 @@ class PoseTransformer(Node):
         )
         self.ts.registerCallback(self.sync_callback)
 
-        # 1. Initialize a tracker dict
-        self.latest_times = {
-            'yolo': 0.0,
-            'depth': 0.0,
-            'd_info': 0.0,
-            'c_info': 0.0
-        }
-
-        # 2. Define a helper to print status
-        def monitor(name, msg):
-            # Calculate seconds
-            t = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
-            self.latest_times[name] = t
-
-            # Print the "Race" status
-            # This lets you see if one topic is "stuck" in the past
-            self.get_logger().info(
-                f"LATEST SEEN | "
-                f"Yolo: {self.latest_times['yolo']:.3f} | "
-                f"Depth: {self.latest_times['depth']:.3f} | "
-                f"D_Info: {self.latest_times['d_info']:.3f} | "
-                f"C_Info: {self.latest_times['c_info']:.3f}"
-            )
-
-        # 3. Register these "spies" directly to the subscribers
-        # (Do this BEFORE passing them to ApproximateTimeSynchronizer)
-        pose_sub.registerCallback(lambda m: monitor('yolo', m))
-        depth_sub.registerCallback(lambda m: monitor('depth', m))
-        depth_info_sub.registerCallback(lambda m: monitor('d_info', m))
-        color_info_sub.registerCallback(lambda m: monitor('c_info', m))
-        
         # Publishers
         self.marker_pub = self.create_publisher(MarkerArray, '/yolo_world/markers', 10)
         self.pose_pub = self.create_publisher(PoseStampedArray, '/yolo_world/pose/pose_3d', 10)
