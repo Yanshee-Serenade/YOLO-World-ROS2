@@ -29,7 +29,7 @@ class YoloWorldRos2(Node):
         self.device = self.get_parameter('device').get_parameter_value().string_value
         self.publish_debug_image = self.get_parameter('publish_image').get_parameter_value().bool_value
         
-        self.detect_conf = 0.5
+        self.detect_conf = 0.1
         self.execute = True # Always start execution by default
 
         # Initialize YOLO-World model
