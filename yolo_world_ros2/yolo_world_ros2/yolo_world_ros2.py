@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import time
 from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSDurabilityPolicy
 from rclpy.node import Node
 import rclpy
@@ -24,13 +25,21 @@ class YoloWorldRos2(Node):
         self.declare_parameter('yolo_model', 'yolov8l-world.pt')
         self.declare_parameter('device', 'cuda') # 'cuda' or 'cpu'
         self.declare_parameter('publish_image', True)
+        self.declare_parameter('target_hz', 10.0)
+        self.declare_parameter('queue_size', 1)
 
         self.yolo_model_path = self.get_parameter('yolo_model').get_parameter_value().string_value
         self.device = self.get_parameter('device').get_parameter_value().string_value
         self.publish_debug_image = self.get_parameter('publish_image').get_parameter_value().bool_value
+        self.target_hz = self.get_parameter('target_hz').get_parameter_value().double_value
+        self.queue_size = self.get_parameter('queue_size').get_parameter_value().integer_value
         
         self.detect_conf = 0.1
         self.execute = True # Always start execution by default
+        
+        # Rate limiting
+        self.min_frame_interval = 1.0 / self.target_hz - 0.01
+        self.last_process_time = 0.0
 
         # Initialize YOLO-World model
         self.model = self.bringup_model()
@@ -38,32 +47,25 @@ class YoloWorldRos2(Node):
         # OpenCV Bridge
         self.bridge = CvBridge()
 
-        # QoS Settings
-        qos_profile = QoSProfile(
-            reliability=QoSReliabilityPolicy.RELIABLE,
-            durability=QoSDurabilityPolicy.VOLATILE,
-            depth=10
-        )
-        
         # Subscribers
         self.subscription = self.create_subscription(
             Image,
             '/color_image_raw',
             self.image_callback,
-            qos_profile
+            self.queue_size
         )
         
         # Publishers
         self.publisher_ = self.create_publisher(
             Object2DArray,
             '/yolo_world/targets_2d',
-            10
+            self.queue_size
         )
 
         self.image_pub_ = self.create_publisher(
             Image,
             '/yolo_world/annotated_image',
-            10
+            self.queue_size
         )
 
         # Services
@@ -140,6 +142,12 @@ CONF: {self.detect_conf}
     def image_callback(self, msg: Image):
         if not self.execute:
             return
+
+        # Rate limiting check
+        current_time = time.time()
+        if current_time - self.last_process_time < self.min_frame_interval:
+            return
+        self.last_process_time = current_time
 
         try:
             # ROS Image -> OpenCV Image

@@ -19,6 +19,11 @@ install(PROGRAMS
   DESTINATION lib/${PROJECT_NAME}
   RENAME pose_transformer
 )
+install(PROGRAMS
+  ${PROJECT_NAME}/pointcloud_generator.py
+  DESTINATION lib/${PROJECT_NAME}
+  RENAME pointcloud_generator
+)
 
 install(DIRECTORY
   launch

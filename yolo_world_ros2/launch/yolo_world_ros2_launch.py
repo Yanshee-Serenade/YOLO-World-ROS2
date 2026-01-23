@@ -7,14 +7,12 @@ from ament_index_python.packages import get_package_share_directory
 import os
 
 
-DEFAULT_COLOR_TOPIC = '/arm_camera/color/image_raw'
-DEFAULT_DEPTH_TOPIC = '/arm_camera/depth/image_rect_raw'
-DEFAULT_DEPTH_INFO = '/arm_camera/depth/camera_info'
-DEFAULT_COLOR_INFO = '/arm_camera/color/camera_info'
-DEFAULT_PARAMS_FILE = os.path.join(
-    get_package_share_directory('yolo_world_ros2'),
-    'params', 'yolo_world_ros2.yaml'
-)
+DEFAULT_COLOR_TOPIC = '/camera/image_raw'
+DEFAULT_DEPTH_TOPIC = '/depth_anything_3/depth'
+DEFAULT_COLOR_INFO = '/camera/camera_info'
+DEFAULT_DEPTH_SCALE = 20.0
+DEFAULT_DEPTH_BEGIN = 1.0
+DEFAULT_DOWNSCALE_FACTOR = 4
 
 
 def generate_launch_description():
@@ -24,38 +22,44 @@ def generate_launch_description():
     declare_color_image = DeclareLaunchArgument(
         'color_image', 
         default_value=DEFAULT_COLOR_TOPIC,
-        description='RGB カメラトピック'
+        description='Color image topic'
     )
     declare_depth_image = DeclareLaunchArgument(
         'depth_image',
         default_value=DEFAULT_DEPTH_TOPIC,
-        description='深度画像トピック名'
-    )
-    
-    declare_depth_info = DeclareLaunchArgument(
-        'depth_camerainfo',
-        default_value=DEFAULT_DEPTH_INFO,
-        description='深度カメラ情報トピック名'
+        description='Depth image topic'
     )
     
     declare_color_info = DeclareLaunchArgument(
         'color_camerainfo',
         default_value=DEFAULT_COLOR_INFO,
-        description='RGBカメラ情報トピック名'
+        description='Color camera info topic'
     )
     
-    declare_params_file = DeclareLaunchArgument(
-        'params_file',
-        default_value=DEFAULT_PARAMS_FILE,
-        description='パラメータファイルのパス'
+    declare_depth_scale = DeclareLaunchArgument(
+        'depth_scale',
+        default_value=str(DEFAULT_DEPTH_SCALE),
+        description='Depth scale multiplier for point cloud generation'
     )
-
+    
+    declare_depth_begin = DeclareLaunchArgument(
+        'depth_begin',
+        default_value=str(DEFAULT_DEPTH_BEGIN),
+        description='Depth offset for point cloud generation'
+    )
+    
+    declare_downscale_factor = DeclareLaunchArgument(
+        'downscale_factor',
+        default_value=str(DEFAULT_DOWNSCALE_FACTOR),
+        description='Downscale factor for point cloud generation'
+    )
+    
     ld.add_action(declare_color_image)
     ld.add_action(declare_depth_image)
-    ld.add_action(declare_depth_info)
     ld.add_action(declare_color_info)
-    #ld.add_action(declare_params_file)
-
+    ld.add_action(declare_depth_scale)
+    ld.add_action(declare_depth_begin)
+    ld.add_action(declare_downscale_factor)
 
     node_yolo_world_ros2 = Node(
         package='yolo_world_ros2',
@@ -63,7 +67,6 @@ def generate_launch_description():
         remappings=[
             ('color_image_raw', LaunchConfiguration('color_image'))
         ],
-        #parameters=[LaunchConfiguration('params_file')]
     )
 
     node_pose_transformer = Node(
@@ -71,14 +74,32 @@ def generate_launch_description():
         executable='pose_transformer',
         remappings=[
             ('depth_image_raw', LaunchConfiguration('depth_image')),
-            ('depth_camerainfo', LaunchConfiguration('depth_camerainfo')),
             ('color_camerainfo', LaunchConfiguration('color_camerainfo'))
         ],
-        #parameters=[LaunchConfiguration('params_file')]
+        parameters=[
+            {'depth_scale': LaunchConfiguration('depth_scale')},
+            {'depth_begin': LaunchConfiguration('depth_begin')}
+        ]
+    )
+
+    node_pointcloud_generator = Node(
+        package='yolo_world_ros2',
+        executable='pointcloud_generator',
+        remappings=[
+            ('color_topic', LaunchConfiguration('color_image')),
+            ('depth_topic', LaunchConfiguration('depth_image')),
+            ('info_topic', LaunchConfiguration('color_camerainfo'))
+        ],
+        parameters=[
+            {'depth_scale': LaunchConfiguration('depth_scale')},
+            {'depth_begin': LaunchConfiguration('depth_begin')},
+            {'downsample_factor': LaunchConfiguration('downscale_factor')}
+        ]
     )
 
     ld.add_action(node_yolo_world_ros2)
     ld.add_action(node_pose_transformer)
+    ld.add_action(node_pointcloud_generator)
 
 
     return ld

@@ -14,7 +14,7 @@ class ImageToPointCloud(Node):
         super().__init__('img_to_pcl')
 
         # Parameters
-        self.declare_parameter('downsample_factor', 4) # Downsample by 4x as requested
+        self.declare_parameter('downsample_factor', 4)
         self.declare_parameter('depth_scale', 20.0)
         self.declare_parameter('depth_begin', 1.0)
 
@@ -25,17 +25,10 @@ class ImageToPointCloud(Node):
             depth=10
         )
 
-        # Topics (Hardcoded as requested)
-        color_topic = '/camera/image_slow'
-        depth_topic = '/depth_anything_3/depth'
-        info_topic = '/camera/camera_info'
-
-        self.get_logger().info(f"Subscribing to: {color_topic}, {depth_topic}")
-
         # Subscribers
-        self.sub_color = message_filters.Subscriber(self, Image, color_topic, qos_profile=qos_profile)
-        self.sub_depth = message_filters.Subscriber(self, Image, depth_topic, qos_profile=qos_profile)
-        self.sub_info = message_filters.Subscriber(self, CameraInfo, info_topic, qos_profile=qos_profile)
+        self.sub_color = message_filters.Subscriber(self, Image, 'color_topic', qos_profile=qos_profile)
+        self.sub_depth = message_filters.Subscriber(self, Image, 'depth_topic', qos_profile=qos_profile)
+        self.sub_info = message_filters.Subscriber(self, CameraInfo, 'info_topic', qos_profile=qos_profile)
 
         # Synchronizer
         # queue_size=10, slop=0.2 seconds tolerance for sync

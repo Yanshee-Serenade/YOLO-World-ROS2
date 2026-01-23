@@ -22,21 +22,14 @@ class PoseTransformer(Node):
         super().__init__('pose_transformer')
         
         # Parameters
-        self.declare_parameter('depth_scale', 20)
+        self.declare_parameter('depth_scale', 20.0)
         self.declare_parameter('depth_begin', 1.0)
         self.declare_parameter('marker_lifetime', 0.5) 
         self.declare_parameter('depth_sample_size', 5)
 
-        qos_profile = QoSProfile(
-            reliability=QoSReliabilityPolicy.BEST_EFFORT,
-            durability=QoSDurabilityPolicy.VOLATILE,
-            depth=10
-        )
-        
         # Subscribers
         pose_sub = Subscriber(self, Object2DArray, '/yolo_world/targets_2d')
         depth_sub = Subscriber(self, Image, '/depth_image_raw')
-        # Removed depth_info_sub
         color_info_sub = Subscriber(self, CameraInfo, '/color_camerainfo')
         
         # Time Synchronizer (Reduced to 3 inputs)
