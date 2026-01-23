@@ -5,14 +5,15 @@ import rclpy
 
 from message_filters import ApproximateTimeSynchronizer, Subscriber
 # Updated import for new custom message
-from yolo_world_interfaces.msg import Object2DArray, PoseStampedArray
+from yolo_world_interfaces.msg import Object2DArray
 from sensor_msgs.msg import Image, CameraInfo
 from visualization_msgs.msg import Marker, MarkerArray
-from geometry_msgs.msg import Point, PoseStamped
+from geometry_msgs.msg import Point
 from std_msgs.msg import ColorRGBA
 
 from cv_bridge import CvBridge
 import numpy as np
+import cv2
 import random
 
 
@@ -21,8 +22,9 @@ class PoseTransformer(Node):
         super().__init__('pose_transformer')
         
         # Parameters
-        self.declare_parameter('depth_scale', 1)
-        self.declare_parameter('marker_lifetime', 0.5) # Increased slightly for stability
+        self.declare_parameter('depth_scale', 20)
+        self.declare_parameter('depth_begin', 1.0)
+        self.declare_parameter('marker_lifetime', 0.5) 
         self.declare_parameter('depth_sample_size', 5)
 
         qos_profile = QoSProfile(
@@ -32,53 +34,63 @@ class PoseTransformer(Node):
         )
         
         # Subscribers
-        # Listen to the new Object2DArray from the YOLO node
         pose_sub = Subscriber(self, Object2DArray, '/yolo_world/targets_2d')
         depth_sub = Subscriber(self, Image, '/depth_image_raw')
-        depth_info_sub = Subscriber(self, CameraInfo, '/depth_camerainfo')
+        # Removed depth_info_sub
         color_info_sub = Subscriber(self, CameraInfo, '/color_camerainfo')
         
-        # Time Synchronizer
+        # Time Synchronizer (Reduced to 3 inputs)
         self.ts = ApproximateTimeSynchronizer(
-            [pose_sub, depth_sub, depth_info_sub, color_info_sub],
+            [pose_sub, depth_sub, color_info_sub],
             queue_size=100,
             slop=0.1
         )
         self.ts.registerCallback(self.sync_callback)
 
-        # Publishers
+        # Publishers (Removed PoseStampedArray publisher)
         self.marker_pub = self.create_publisher(MarkerArray, '/yolo_world/markers', 10)
-        self.pose_pub = self.create_publisher(PoseStampedArray, '/yolo_world/pose/pose_3d', 10)
         
         # Initialization
         self.bridge = CvBridge()
-        self.depth_camera_matrix = None
         self.color_camera_matrix = None
-        self.depth_dist_coeffs = None
-        self.color_dist_coeffs = None
         
         # Helper for persistent colors based on Track ID
         self.id_colors = {}
         self.last_marker_ids = set()
 
-    def sync_callback(self, obj_array_msg, depth_msg, depth_info_msg, color_info_msg):
+    def sync_callback(self, obj_array_msg, depth_msg, color_info_msg):
         try:
             # Initialize Camera Parameters once
-            if self.depth_camera_matrix is None or self.color_camera_matrix is None:
-                self.depth_camera_matrix = np.array(depth_info_msg.k).reshape(3, 3)
+            if self.color_camera_matrix is None:
                 self.color_camera_matrix = np.array(color_info_msg.k).reshape(3, 3)
-                self.depth_dist_coeffs = np.array(depth_info_msg.d)
-                self.color_dist_coeffs = np.array(color_info_msg.d)
-                self.get_logger().info("Camera parameters initialized")
+                self.get_logger().info("Color Camera parameters initialized")
             
             # Convert Depth Image
-            depth_image = self.bridge.imgmsg_to_cv2(depth_msg, desired_encoding='32FC1')
+            depth_image_raw = self.bridge.imgmsg_to_cv2(depth_msg, desired_encoding='32FC1')
+            
+            # Resize Depth Image to match Color Camera Resolution
+            # We assume the 2D bounding boxes are in the Color Camera Frame.
+            # To sample depth correctly, we scale the depth map to the color map size.
+            target_height = color_info_msg.height
+            target_width = color_info_msg.width
+            
+            if target_height > 0 and target_width > 0:
+                # Use NEAREST interpolation to avoid creating fake depth values at edges
+                depth_image = cv2.resize(
+                    depth_image_raw, 
+                    (target_width, target_height), 
+                    interpolation=cv2.INTER_NEAREST
+                )
+            else:
+                # Fallback if camera info is empty (unlikely)
+                depth_image = depth_image_raw
+
             depth_scale = self.get_parameter('depth_scale').value
+            depth_begin = self.get_parameter('depth_begin').value
             sample_size = self.get_parameter('depth_sample_size').value
             
             marker_array = MarkerArray()
             current_marker_ids = set()
-            pose_stamped_list = []
             
             # Cleanup old markers
             for m_id in self.last_marker_ids:
@@ -91,43 +103,46 @@ class PoseTransformer(Node):
             # Process detected objects
             for obj in obj_array_msg.objects:
                 
-                # Align Color coordinates (2D center) to Depth coordinates
-                u_depth, v_depth = self._align_color_to_depth(
-                    obj.x_center, obj.y_center,
-                    self.color_camera_matrix,
-                    self.depth_camera_matrix
-                )
+                # Since we resized the depth map, u and v are identical 
+                # to the 2D detection center
+                u = int(obj.x_center)
+                v = int(obj.y_center)
                 
                 # Get Median Depth at center point
                 depth = self._get_median_depth(
                     depth_image, 
-                    int(u_depth), 
-                    int(v_depth), 
+                    u, 
+                    v, 
                     sample_size
-                ) * depth_scale
+                ) * depth_scale + depth_begin
                 
                 # Skip invalid depth
                 if depth <= 0:
-                    self.get_logger().info(f"Got depth {depth} <= 0, discard")
                     continue
                 
                 # Calculate 3D Coordinates (Pinhole Model)
-                x = (u_depth - self.depth_camera_matrix[0, 2]) * depth / self.depth_camera_matrix[0, 0]
-                y = (v_depth - self.depth_camera_matrix[1, 2]) * depth / self.depth_camera_matrix[1, 1]
+                # We use the COLOR camera matrix now, because u,v are in color frame
+                # and depth has been scaled to match.
+                fx = self.color_camera_matrix[0, 0]
+                fy = self.color_camera_matrix[1, 1]
+                cx = self.color_camera_matrix[0, 2]
+                cy = self.color_camera_matrix[1, 2]
+
+                x = (u - cx) * depth / fx
+                y = (v - cy) * depth / fy
                 z = depth
                 
-                # Use the Tracking ID from 2D YOLO directly
-                # If Tracking ID is -1 (lost or not enabled), create a temporary one (though less stable)
+                # ID Handling
                 if obj.tracking_id != -1:
                     instance_id_str = f"{obj.class_name}_{obj.tracking_id}"
                     numeric_id = obj.tracking_id
                 else:
                     instance_id_str = f"{obj.class_name}_undetected"
-                    numeric_id = random.randint(1000, 9999) # Fallback
+                    numeric_id = random.randint(1000, 9999)
 
                 # 1. Sphere Marker
                 color = self._get_color_by_id(numeric_id)
-                marker_id_sphere = numeric_id * 2  # Simple hash for unique marker ID
+                marker_id_sphere = numeric_id * 2
                 
                 marker = Marker()
                 marker.header = obj_array_msg.header
@@ -161,50 +176,26 @@ class PoseTransformer(Node):
                 text_marker.text = f"{instance_id_str}\nconf: {obj.conf:.2f}"
                 marker_array.markers.append(text_marker)
                 current_marker_ids.add(marker_id_text)
-                
-                # 3. Create PoseStamped (Center of the 2D box in 3D space)
-                ps = PoseStamped()
-                ps.header = depth_msg.header # Use depth timestamp for sync validity
-                ps.header.frame_id = obj_array_msg.header.frame_id # Keep original frame
-                # Optional: Use class name as frame_id if you want tf transforms, 
-                # but usually we keep camera frame and just publish the point.
-                
-                ps.pose.position.x = x
-                ps.pose.position.y = y
-                ps.pose.position.z = z
-                ps.pose.orientation.w = 1.0 # Identity quaternion
-                pose_stamped_list.append(ps)
 
             # Update state
             self.last_marker_ids = current_marker_ids
             
             # Publish
             if marker_array.markers:
-                self.get_logger().info(f"Published markers ({len(marker_array.markers)})")
                 self.marker_pub.publish(marker_array)
-            
-            if pose_stamped_list:
-                pose_array_msg = PoseStampedArray()
-                pose_array_msg.header = depth_msg.header
-                pose_array_msg.posestampedarray = pose_stamped_list
-                self.get_logger().info(f"Published pose ({len(pose_stamped_list)})")
-                self.pose_pub.publish(pose_array_msg)
 
         except Exception as e:
             self.get_logger().error(f"Processing error: {str(e)}")
-
-    def _align_color_to_depth(self, u_color, v_color, color_matrix, depth_matrix):
-        """Map coordinates from Color camera frame to Depth camera frame"""
-        scale_x = depth_matrix[0, 0] / color_matrix[0, 0]
-        scale_y = depth_matrix[1, 1] / color_matrix[1, 1]
-        u_depth = (u_color - color_matrix[0, 2]) * scale_x + depth_matrix[0, 2]
-        v_depth = (v_color - color_matrix[1, 2]) * scale_y + depth_matrix[1, 2]
-        return u_depth, v_depth
 
     def _get_median_depth(self, depth_image, u, v, size):
         """Calculate median depth around a pixel to reduce noise"""
         h, w = depth_image.shape
         half = size // 2
+        
+        # Boundary checks
+        if u < 0 or u >= w or v < 0 or v >= h:
+            return 0.0
+
         u_min = max(0, u-half)
         u_max = min(w, u+half+1)
         v_min = max(0, v-half)
@@ -218,9 +209,6 @@ class PoseTransformer(Node):
     def _get_color_by_id(self, tracking_id):
         """Generate a consistent color for a specific tracking ID"""
         if tracking_id not in self.id_colors:
-            # Use Random with a seed based on ID for consistency if restarted, 
-            # or just random.uniform is fine if map is kept.
-            # Here we just generate a random color and cache it.
             self.id_colors[tracking_id] = (
                 random.uniform(0.2, 1.0),
                 random.uniform(0.2, 1.0),
