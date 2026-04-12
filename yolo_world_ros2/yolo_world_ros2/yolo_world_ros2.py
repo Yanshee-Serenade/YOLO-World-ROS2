@@ -45,7 +45,7 @@ class YoloWorldRos2(Node):
         self.active_tracks = {}
         self.lost_tracks = {}
         self.dedup_iou_threshold = 0.6
-        self.lost_track_max_age = 1.0
+        self.lost_track_max_age = 3.0
         self.reid_border_fraction = 0.1
         self.reid_distance_fraction = 0.15
         
