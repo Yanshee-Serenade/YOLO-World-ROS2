@@ -127,10 +127,10 @@ class PoseTransformer(Node):
                 
                 # ID Handling
                 if obj.tracking_id != -1:
-                    instance_id_str = f"{obj.class_name}_{obj.tracking_id}"
+                    instance_id_str = f"id: {obj.tracking_id}"
                     numeric_id = obj.tracking_id
                 else:
-                    instance_id_str = f"{obj.class_name}_undetected"
+                    instance_id_str = "id: undetected"
                     numeric_id = random.randint(1000, 9999)
 
                 # 1. Sphere Marker
